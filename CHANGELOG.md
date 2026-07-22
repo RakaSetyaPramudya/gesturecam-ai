@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.0
+
+- Mengonversi hasil WEBM menjadi MP4 sungguhan memakai FFmpeg WebAssembly.
+- Output utama menggunakan H.264 + AAC agar lebih cocok untuk WhatsApp Status dan TikTok Story.
+- Konversi berjalan otomatis setelah rekaman berhenti dan menampilkan progres.
+- Menambahkan preset MP4 cadangan serta pesan error untuk internet/memori HP.
+- Menjadikan 30 detik sebagai durasi default agar konversi di HP lebih stabil.
+- Mempertahankan perbaikan scroll dan safe-area dari versi 1.5.
+
+## 1.5.0 — Mobile viewport and scrolling fix
+
+- Restores vertical scrolling on the lobby and preview screens.
+- Keeps camera mode fullscreen while allowing long setup content to fit small phones.
+- Compacts the mobile layout so the Start button is easier to reach.
+- Resets scroll position whenever the app changes screens.
+- Adds safe-area spacing for notches and mobile browser controls.
+
 ## 1.4.0 — Mobile sharing compatibility
 
 - Prioritizes native MP4 recording with H.264/AAC candidates.

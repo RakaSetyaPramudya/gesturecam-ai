@@ -140,3 +140,8 @@ Informatics Engineering Student — Universitas Komputer Indonesia
 
 GestureCam tries to record **MP4 (H.264/AAC) first** so the result is easier to upload from a phone to WhatsApp Status or TikTok Story. When native MP4 recording is unavailable, the app falls back to WEBM and shows a compatibility warning in the preview. Renaming a `.webm` file to `.mp4` does not convert its video codec.
 
+
+
+## MP4 export on mobile
+
+WEBM recordings are converted locally to MP4 H.264/AAC using FFmpeg WebAssembly.

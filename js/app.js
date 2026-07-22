@@ -5,7 +5,8 @@ import { MediaPipeManager } from "./mediapipe.js";
 import { GestureManager } from "./gesture.js";
 import { Renderer, formatTime } from "./renderer.js";
 import { RecorderManager } from "./recorder.js";
-import { UIManager } from "./ui.js";
+import { UIManager } from "./ui.js?v=1.6.0";
+import { Mp4Converter, isMp4Blob } from "./mp4-converter.js?v=1.6.0";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("output-canvas");
@@ -21,6 +22,7 @@ const ui = new UIManager();
 const camera = new CameraManager(video);
 const audio = new AudioManager();
 const recorder = new RecorderManager();
+const mp4Converter = new Mp4Converter();
 const renderer = new Renderer(canvas, video, { onFps: (fps) => ui.setFps(fps) });
 const mediapipe = new MediaPipeManager(video);
 const gesture = new GestureManager({ renderer, audio, ui });
@@ -118,19 +120,35 @@ async function stopSession({ showPreview }) {
   try {
     const blobPromise = recorder.stop();
     audio.stopAll();
-    const blob = await blobPromise;
+    const recordedBlob = await blobPromise;
     await cleanupSession({ keepLoading: true });
 
-    if (blob?.size && showPreview) {
-      currentBlob = blob;
-      ui.setPreview(blob);
-      ui.showPreview();
-      if (!blob.type.toLowerCase().includes("mp4")) {
-        ui.showToast(
-          "Perangkat ini merekam WEBM. WhatsApp/TikTok bisa menolaknya; gunakan Chrome terbaru atau konversi ke MP4.",
-          6_000,
-        );
+    if (recordedBlob?.size && showPreview) {
+      let finalBlob = recordedBlob;
+      let conversionFailed = false;
+
+      if (!isMp4Blob(recordedBlob)) {
+        try {
+          finalBlob = await mp4Converter.convert(recordedBlob, {
+            onStatus: (message) => ui.setLoading(true, message),
+            onProgress: (progress) => {
+              const percent = Math.max(0, Math.min(100, Math.round(progress * 100)));
+              ui.setLoading(true, `Mengonversi ke MP4... ${percent}%`);
+            },
+          });
+        } catch (conversionError) {
+          conversionFailed = true;
+          console.error("MP4 conversion failed", conversionError);
+          ui.showToast(
+            `${conversionError.message} Rekaman WEBM tetap disimpan sebagai cadangan.`,
+            8_000,
+          );
+        }
       }
+
+      currentBlob = finalBlob;
+      ui.setPreview(finalBlob, { conversionFailed });
+      ui.showPreview();
     } else {
       ui.showLobby();
     }

@@ -8,7 +8,7 @@ export const CONFIG = Object.freeze({
   },
   recording: {
     fps: 30,
-    videoBitsPerSecond: 5_000_000,
+    videoBitsPerSecond: 3_500_000,
     audioBitsPerSecond: 160_000,
   },
   audio: {

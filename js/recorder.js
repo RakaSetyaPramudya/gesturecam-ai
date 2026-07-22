@@ -4,6 +4,7 @@ import { CONFIG } from "./config.js";
 // mobile seperti WhatsApp dan TikTok. WEBM tetap dipakai sebagai fallback
 // jika browser/perangkat belum mampu merekam MP4 secara native.
 const MIME_CANDIDATES = [
+  'video/mp4;codecs="avc3.42E01E,mp4a.40.2"',
   'video/mp4;codecs="avc1.424028,mp4a.40.2"',
   'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
   'video/mp4;codecs="avc1,mp4a.40.2"',

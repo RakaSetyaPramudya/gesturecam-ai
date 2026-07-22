@@ -29,6 +29,14 @@ export class UIManager {
     for (const screen of [this.lobby, this.cameraScreen, this.previewScreen]) {
       screen.classList.toggle("hidden", screen !== active);
     }
+
+    // Mobile users may scroll down to reach START. Reset the document position
+    // whenever the app switches screens so previews and controls never open cropped.
+    window.requestAnimationFrame(() => {
+      window.scrollTo(0, 0);
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    });
   }
 
   setLoading(visible, text = "Menyiapkan kamera...") {
@@ -52,7 +60,7 @@ export class UIManager {
     };
   }
 
-  setPreview(blob) {
+  setPreview(blob, { conversionFailed = false } = {}) {
     this.clearPreview();
     this.previewUrl = URL.createObjectURL(blob);
     this.preview.src = this.previewUrl;
@@ -66,8 +74,10 @@ export class UIManager {
     this.shareButton.textContent = isMp4 ? "Bagikan MP4 ke aplikasi" : "Bagikan WEBM ke aplikasi";
 
     this.formatNote.textContent = isMp4
-      ? "Format MP4 lebih cocok untuk dipilih dari galeri WhatsApp Status dan TikTok Story."
-      : "Browser ini memakai fallback WEBM. Beberapa aplikasi story tidak menerima WEBM; coba Chrome terbaru atau konversi hasilnya ke MP4.";
+      ? "File MP4 sudah siap untuk dipilih dari galeri WhatsApp Status dan TikTok Story."
+      : conversionFailed
+        ? "Konversi MP4 gagal di perangkat ini. WEBM disimpan sebagai cadangan; coba rekam maksimal 30 detik dengan internet aktif."
+        : "Browser ini menghasilkan WEBM dan konversi MP4 belum selesai.";
     this.formatNote.classList.toggle("warning", !isMp4);
 
     const canShare =
