@@ -1,17 +1,13 @@
 import { CONFIG } from "./config.js";
 
-// Prioritaskan MP4 (H.264 + AAC) agar hasil lebih mudah diterima aplikasi
-// mobile seperti WhatsApp dan TikTok. WEBM tetap dipakai sebagai fallback
-// jika browser/perangkat belum mampu merekam MP4 secara native.
+// WebM lebih matang di Chrome Android. Hasilnya selalu dinormalisasi ulang
+// menjadi MP4 H.264/AAC oleh mp4-converter.js setelah perekaman selesai.
 const MIME_CANDIDATES = [
-  'video/mp4;codecs="avc3.42E01E,mp4a.40.2"',
-  'video/mp4;codecs="avc1.424028,mp4a.40.2"',
-  'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
-  'video/mp4;codecs="avc1,mp4a.40.2"',
-  "video/mp4",
-  "video/webm;codecs=vp9,opus",
   "video/webm;codecs=vp8,opus",
+  "video/webm;codecs=vp9,opus",
   "video/webm",
+  'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
+  "video/mp4",
 ];
 
 export class RecorderManager {
@@ -52,7 +48,10 @@ export class RecorderManager {
     this.recorder.addEventListener("dataavailable", (event) => {
       if (event.data?.size > 0) this.chunks.push(event.data);
     });
-    this.recorder.start(1000);
+
+    // Tanpa timeslice: browser menutup satu container utuh ketika stop().
+    // Ini mengurangi risiko metadata durasi hilang pada sebagian HP Android.
+    this.recorder.start();
     return this.recorder.mimeType || "video/webm";
   }
 
@@ -116,7 +115,6 @@ function createCompatibleRecorder(stream, baseOptions) {
     }
   }
 
-  // Biarkan browser memilih format default sebagai fallback terakhir.
   return new MediaRecorder(stream, baseOptions);
 }
 

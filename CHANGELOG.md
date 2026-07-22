@@ -53,3 +53,11 @@
 - Added automated Windows publishing scripts.
 - Added JavaScript test and GitHub Pages deployment workflow.
 - Added repository metadata and live-demo documentation.
+
+## 1.7.0
+
+- Selalu menormalisasi ulang hasil rekaman, termasuk MP4 native browser.
+- Memprioritaskan WebM saat merekam lalu menghasilkan MP4 H.264/AAC standar.
+- Memperbaiki timestamp dengan PTS dari nol, CFR 30 FPS, audio resampling, dan faststart.
+- Memvalidasi codec serta durasi hasil menggunakan FFprobe sebelum tombol bagikan diaktifkan.
+- Menampilkan durasi hasil di preview dan menolak file dengan metadata 0 detik.

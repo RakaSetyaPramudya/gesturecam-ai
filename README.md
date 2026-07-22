@@ -145,3 +145,7 @@ GestureCam tries to record **MP4 (H.264/AAC) first** so the result is easier to 
 ## MP4 export on mobile
 
 WEBM recordings are converted locally to MP4 H.264/AAC using FFmpeg WebAssembly.
+
+### Catatan kompatibilitas MP4
+
+Versi 1.7 selalu menormalisasi rekaman menjadi MP4 H.264/AAC non-fragmented, memulai timestamp dari nol, lalu memvalidasi durasinya dengan FFprobe. Tombol bagikan hanya aktif setelah durasi hasil terbaca valid.

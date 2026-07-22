@@ -4,9 +4,9 @@ import { AudioManager } from "./audio.js";
 import { MediaPipeManager } from "./mediapipe.js";
 import { GestureManager } from "./gesture.js";
 import { Renderer, formatTime } from "./renderer.js";
-import { RecorderManager } from "./recorder.js";
-import { UIManager } from "./ui.js?v=1.6.0";
-import { Mp4Converter, isMp4Blob } from "./mp4-converter.js?v=1.6.0";
+import { RecorderManager } from "./recorder.js?v=1.7.0";
+import { UIManager } from "./ui.js?v=1.7.0";
+import { Mp4Converter } from "./mp4-converter.js?v=1.7.0";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("output-canvas");
@@ -118,6 +118,10 @@ async function stopSession({ showPreview }) {
   ui.setLoading(true, "Memproses video...");
 
   try {
+    const recordedDurationSeconds = Math.max(
+      0.1,
+      (performance.now() - sessionStartedAt) / 1000,
+    );
     const blobPromise = recorder.stop();
     audio.stopAll();
     const recordedBlob = await blobPromise;
@@ -125,30 +129,34 @@ async function stopSession({ showPreview }) {
 
     if (recordedBlob?.size && showPreview) {
       let finalBlob = recordedBlob;
+      let mediaMetadata = null;
       let conversionFailed = false;
 
-      if (!isMp4Blob(recordedBlob)) {
-        try {
-          finalBlob = await mp4Converter.convert(recordedBlob, {
-            onStatus: (message) => ui.setLoading(true, message),
-            onProgress: (progress) => {
-              const percent = Math.max(0, Math.min(100, Math.round(progress * 100)));
-              ui.setLoading(true, `Mengonversi ke MP4... ${percent}%`);
-            },
-          });
-        } catch (conversionError) {
-          conversionFailed = true;
-          console.error("MP4 conversion failed", conversionError);
-          ui.showToast(
-            `${conversionError.message} Rekaman WEBM tetap disimpan sebagai cadangan.`,
-            8_000,
-          );
-        }
+      // Semua hasil, termasuk MP4 native dari browser, dinormalisasi ulang.
+      // MP4 native tertentu bisa diputar tetapi memiliki metadata durasi 0 detik.
+      try {
+        const result = await mp4Converter.convert(recordedBlob, {
+          expectedDurationSeconds: recordedDurationSeconds,
+          onStatus: (message) => ui.setLoading(true, message),
+          onProgress: (progress) => {
+            const percent = Math.max(0, Math.min(100, Math.round(progress * 100)));
+            ui.setLoading(true, `Memperbaiki MP4... ${percent}%`);
+          },
+        });
+        finalBlob = result.blob;
+        mediaMetadata = result.metadata;
+      } catch (conversionError) {
+        conversionFailed = true;
+        console.error("MP4 normalization failed", conversionError);
+        ui.showToast(
+          `${conversionError.message} Rekaman asli tetap tersedia sebagai cadangan.`,
+          8_000,
+        );
       }
 
       currentBlob = finalBlob;
-      ui.setPreview(finalBlob, { conversionFailed });
       ui.showPreview();
+      await ui.setPreview(finalBlob, { conversionFailed, mediaMetadata });
     } else {
       ui.showLobby();
     }

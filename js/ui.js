@@ -1,4 +1,4 @@
-import { extensionForMimeType } from "./recorder.js";
+import { extensionForMimeType } from "./recorder.js?v=1.7.0";
 
 export class UIManager {
   constructor() {
@@ -18,6 +18,8 @@ export class UIManager {
     this.shareButton = document.getElementById("share-btn");
     this.toast = document.getElementById("toast");
     this.previewUrl = null;
+    this.previewDuration = 0;
+    this.previewShareable = false;
     this.toastTimer = 0;
   }
 
@@ -29,9 +31,6 @@ export class UIManager {
     for (const screen of [this.lobby, this.cameraScreen, this.previewScreen]) {
       screen.classList.toggle("hidden", screen !== active);
     }
-
-    // Mobile users may scroll down to reach START. Reset the document position
-    // whenever the app switches screens so previews and controls never open cropped.
     window.requestAnimationFrame(() => {
       window.scrollTo(0, 0);
       document.documentElement.scrollTop = 0;
@@ -60,31 +59,43 @@ export class UIManager {
     };
   }
 
-  setPreview(blob, { conversionFailed = false } = {}) {
+  async setPreview(blob, { conversionFailed = false, mediaMetadata = null } = {}) {
     this.clearPreview();
     this.previewUrl = URL.createObjectURL(blob);
     this.preview.src = this.previewUrl;
     this.preview.load();
 
+    const browserDuration = await waitForVideoDuration(this.preview).catch(() => 0);
+    const probedDuration = Number(mediaMetadata?.durationSeconds) || 0;
+    this.previewDuration = browserDuration > 0 ? browserDuration : probedDuration;
+
     const extension = extensionForMimeType(blob.type);
     const isMp4 = extension === "mp4";
+    const hasValidDuration = Number.isFinite(this.previewDuration) && this.previewDuration >= 0.5;
     const sizeMb = (blob.size / 1024 / 1024).toFixed(1);
-    this.fileInfo.textContent = `${extension.toUpperCase()} · ${sizeMb} MB`;
-    this.downloadButton.textContent = isMp4 ? "Download MP4" : "Download WEBM";
-    this.shareButton.textContent = isMp4 ? "Bagikan MP4 ke aplikasi" : "Bagikan WEBM ke aplikasi";
+    const durationText = hasValidDuration ? ` · ${formatDuration(this.previewDuration)}` : "";
 
-    this.formatNote.textContent = isMp4
-      ? "File MP4 sudah siap untuk dipilih dari galeri WhatsApp Status dan TikTok Story."
-      : conversionFailed
-        ? "Konversi MP4 gagal di perangkat ini. WEBM disimpan sebagai cadangan; coba rekam maksimal 30 detik dengan internet aktif."
-        : "Browser ini menghasilkan WEBM dan konversi MP4 belum selesai.";
-    this.formatNote.classList.toggle("warning", !isMp4);
+    this.fileInfo.textContent = `${extension.toUpperCase()} · ${sizeMb} MB${durationText}`;
+    this.downloadButton.textContent = isMp4 ? "Download MP4" : "Download Rekaman Asli";
+    this.shareButton.textContent = "Bagikan ke aplikasi";
 
-    const canShare =
+    this.previewShareable = isMp4 && hasValidDuration && !conversionFailed;
+
+    if (this.previewShareable) {
+      this.formatNote.textContent = "MP4 H.264/AAC dengan durasi valid. Siap dipilih di WhatsApp Status atau TikTok Story.";
+    } else if (conversionFailed) {
+      this.formatNote.textContent = "Perbaikan MP4 gagal. File cadangan mungkin bisa diputar, tetapi belum aman untuk Story.";
+    } else {
+      this.formatNote.textContent = "Metadata durasi video belum valid, jadi fitur bagikan dinonaktifkan.";
+    }
+    this.formatNote.classList.toggle("warning", !this.previewShareable);
+
+    const supportsFileShare =
       typeof navigator.share === "function" &&
       typeof navigator.canShare === "function" &&
       typeof File === "function";
-    this.shareButton.classList.toggle("hidden", !canShare);
+    this.shareButton.classList.toggle("hidden", !supportsFileShare);
+    this.shareButton.disabled = !this.previewShareable;
   }
 
   clearPreview() {
@@ -93,6 +104,9 @@ export class UIManager {
     this.preview.load();
     if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
     this.previewUrl = null;
+    this.previewDuration = 0;
+    this.previewShareable = false;
+    this.shareButton.disabled = false;
     if (this.formatNote) {
       this.formatNote.textContent = "";
       this.formatNote.classList.remove("warning");
@@ -119,14 +133,16 @@ export class UIManager {
     document.body.append(link);
     link.click();
     link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 2_000);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
   }
 
   async share(blob) {
-    const extension = extensionForMimeType(blob.type);
-    const file = new File([blob], `gesturecam.${extension}`, { type: blob.type });
+    if (!this.previewShareable) {
+      throw new Error("Video belum memiliki format dan durasi yang valid untuk dibagikan.");
+    }
+    const file = new File([blob], "gesturecam.mp4", { type: "video/mp4" });
     if (!navigator.canShare?.({ files: [file] })) {
-      throw new Error("Browser ini belum mendukung share file video tersebut.");
+      throw new Error("Browser ini belum mendukung share file MP4 tersebut.");
     }
     await navigator.share({
       files: [file],
@@ -141,4 +157,38 @@ export class UIManager {
     window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => this.toast.classList.remove("show"), durationMs);
   }
+}
+
+function waitForVideoDuration(video, timeoutMs = 10_000) {
+  return new Promise((resolve, reject) => {
+    const finish = () => {
+      cleanup();
+      const duration = Number(video.duration);
+      if (Number.isFinite(duration) && duration > 0) resolve(duration);
+      else reject(new Error("Durasi video tidak valid."));
+    };
+    const fail = () => {
+      cleanup();
+      reject(new Error("Metadata preview gagal dimuat."));
+    };
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      video.removeEventListener("loadedmetadata", finish);
+      video.removeEventListener("durationchange", finish);
+      video.removeEventListener("error", fail);
+    };
+    const timer = window.setTimeout(fail, timeoutMs);
+    video.addEventListener("loadedmetadata", finish, { once: true });
+    video.addEventListener("durationchange", finish, { once: true });
+    video.addEventListener("error", fail, { once: true });
+
+    if (video.readyState >= 1) finish();
+  });
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(total / 60);
+  const remaining = total % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(remaining).padStart(2, "0")}`;
 }
