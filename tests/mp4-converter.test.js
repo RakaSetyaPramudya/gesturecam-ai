@@ -20,6 +20,19 @@ test("preset utama membuat H.264 baseline, AAC, faststart, dan timestamp nol", (
   assert.equal(primary.at(-1), "output.mp4");
 });
 
+test("preset mempertahankan timestamp asli dan tidak memakai shortest", () => {
+  const [command] = buildTranscodeCommands("input.webm", "output.mp4", {
+    hasAudio: true,
+    durationSeconds: 33,
+  });
+  const joined = command.join(" ");
+  assert.match(joined, /\+discardcorrupt/);
+  assert.doesNotMatch(joined, /genpts/);
+  assert.equal(command.includes("-shortest"), false);
+  assert.match(joined, /tpad=stop_mode=clone:stop_duration=33\.000/);
+  assert.match(joined, /apad=pad_dur=33\.000/);
+});
+
 test("preset tanpa audio tidak memaksa track AAC", () => {
   const [command] = buildTranscodeCommands("input.webm", "output.mp4", {
     hasAudio: false,
@@ -36,7 +49,7 @@ test("readDuration memilih durasi valid terbesar", () => {
   }), 10.25);
 });
 
-test("validasi menerima MP4 H.264 AAC dengan durasi benar", () => {
+test("validasi menerima MP4 H.264 AAC saat semua track berdurasi benar", () => {
   const metadata = validateOutputProbe({
     format: { duration: "11.98" },
     streams: [
@@ -47,9 +60,11 @@ test("validasi menerima MP4 H.264 AAC dengan durasi benar", () => {
   assert.equal(metadata.videoCodec, "h264");
   assert.equal(metadata.audioCodec, "aac");
   assert.equal(metadata.durationSeconds, 11.98);
+  assert.equal(metadata.videoDurationSeconds, 11.98);
+  assert.equal(metadata.audioDurationSeconds, 11.95);
 });
 
-test("validasi menolak MP4 dengan durasi nol", () => {
+test("validasi menolak MP4 dengan durasi container nol", () => {
   assert.throws(() => validateOutputProbe({
     format: { duration: "0.00" },
     streams: [
@@ -57,6 +72,26 @@ test("validasi menolak MP4 dengan durasi nol", () => {
       { codec_type: "audio", codec_name: "aac", duration: "0.00" },
     ],
   }, 10, true), /durasi/i);
+});
+
+test("validasi menolak track video 4 detik pada rekaman 33 detik", () => {
+  assert.throws(() => validateOutputProbe({
+    format: { duration: "33.00" },
+    streams: [
+      { codec_type: "video", codec_name: "h264", duration: "4.00" },
+      { codec_type: "audio", codec_name: "aac", duration: "33.00" },
+    ],
+  }, 33, true), /track video/i);
+});
+
+test("validasi menolak track audio yang jauh lebih pendek", () => {
+  assert.throws(() => validateOutputProbe({
+    format: { duration: "30.00" },
+    streams: [
+      { codec_type: "video", codec_name: "h264", duration: "30.00" },
+      { codec_type: "audio", codec_name: "aac", duration: "3.00" },
+    ],
+  }, 30, true), /track audio/i);
 });
 
 test("validasi menolak codec video selain H.264", () => {

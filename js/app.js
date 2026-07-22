@@ -1,12 +1,12 @@
 import { CONFIG } from "./config.js";
 import { CameraManager } from "./camera.js";
 import { AudioManager } from "./audio.js";
-import { MediaPipeManager } from "./mediapipe.js";
+import { MediaPipeManager } from "./mediapipe.js?v=1.8.0";
 import { GestureManager } from "./gesture.js";
 import { Renderer, formatTime } from "./renderer.js";
-import { RecorderManager } from "./recorder.js?v=1.7.0";
-import { UIManager } from "./ui.js?v=1.7.0";
-import { Mp4Converter } from "./mp4-converter.js?v=1.7.0";
+import { RecorderManager } from "./recorder.js?v=1.8.0";
+import { UIManager } from "./ui.js?v=1.8.0";
+import { Mp4Converter } from "./mp4-converter.js?v=1.8.0";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("output-canvas");
@@ -57,45 +57,56 @@ async function startSession() {
   if (sessionBusy || recorder.isRecording()) return;
   sessionBusy = true;
   startButton.disabled = true;
+  stopButton.disabled = true;
+  cancelButton.disabled = true;
   ui.clearPreview();
   currentBlob = null;
   ui.showCamera();
   ui.setLoading(true, "Membuka kamera...");
-  stopButton.disabled = true;
-  cancelButton.disabled = true;
   gesture.reset();
 
   try {
     const options = ui.getOptions();
-    // Siapkan dan "unlock" audio langsung dari klik START agar playback setelah
-    // countdown tidak diblokir kebijakan autoplay browser. Musik masih senyap.
+
+    // Unlock audio while this code is still inside the START button gesture.
+    // The music stays muted and is reset to second 0 after the countdown.
     await audio.prepare(null);
     await audio.primeMusic();
-    const cameraStream = await camera.start({ includeMicrophone: options.includeMicrophone });
 
-    ui.setLoading(true, "Menyiapkan audio dan model gesture...");
+    const cameraStream = await camera.start({
+      includeMicrophone: options.includeMicrophone,
+    });
+
     renderer.start();
+    await waitForStableCameraFrames();
     await audio.prepare(cameraStream);
-    await mediapipe.init((results) => gesture.update(results));
-    mediapipe.start();
 
-    const mimeType = recorder.start(canvas, audio.getRecordingStream());
-    sessionStartedAt = performance.now();
-    renderer.setRecording(true, sessionStartedAt);
-    startTimer();
+    // The first MediaPipe inference is the heaviest one on Android because the
+    // WASM model still has to compile. Do it before the countdown and before
+    // MediaRecorder starts, so the 3-2-1 animation and output timeline stay smooth.
+    ui.setLoading(true, "Memanaskan model gesture...");
+    await mediapipe.init((results) => gesture.update(results));
+    await mediapipe.warmUp();
 
     ui.setLoading(false);
     await runCountdown();
 
-    // Rekaman sudah berjalan selama countdown, tetapi musik baru terdengar tepat
-    // setelah countdown selesai agar timing tren tetap pas.
+    // The final video now starts AFTER the countdown. Recording, music, timer,
+    // and gesture detection begin from the same monotonic timestamp.
+    const mimeType = recorder.start(canvas, audio.getRecordingStream());
+    sessionStartedAt = performance.now();
+    renderer.setRecording(true, sessionStartedAt);
+    startTimer();
     await audio.playMusic();
+    mediapipe.start();
 
     autoStopTimeout = window.setTimeout(() => {
       ui.showToast("Batas rekaman tercapai. Menyiapkan preview...");
       stopSession({ showPreview: true });
     }, options.maxDurationSeconds * 1000);
 
+    stopButton.disabled = false;
+    cancelButton.disabled = false;
     console.info(`Recording started with ${mimeType || "browser default codec"}`);
   } catch (error) {
     console.error(error);
@@ -105,13 +116,11 @@ async function startSession() {
   } finally {
     sessionBusy = false;
     startButton.disabled = false;
-    stopButton.disabled = false;
-    cancelButton.disabled = false;
   }
 }
 
 async function stopSession({ showPreview }) {
-  if (sessionBusy) return;
+  if (sessionBusy || !recorder.isRecording()) return;
   sessionBusy = true;
   stopButton.disabled = true;
   cancelButton.disabled = true;
@@ -122,6 +131,7 @@ async function stopSession({ showPreview }) {
       0.1,
       (performance.now() - sessionStartedAt) / 1000,
     );
+
     const blobPromise = recorder.stop();
     audio.stopAll();
     const recordedBlob = await blobPromise;
@@ -132,8 +142,6 @@ async function stopSession({ showPreview }) {
       let mediaMetadata = null;
       let conversionFailed = false;
 
-      // Semua hasil, termasuk MP4 native dari browser, dinormalisasi ulang.
-      // MP4 native tertentu bisa diputar tetapi memiliki metadata durasi 0 detik.
       try {
         const result = await mp4Converter.convert(recordedBlob, {
           expectedDurationSeconds: recordedDurationSeconds,
@@ -174,7 +182,9 @@ async function stopSession({ showPreview }) {
 }
 
 async function cancelSession() {
-  const confirmed = window.confirm("Batalkan rekaman ini? Video yang sedang direkam tidak akan disimpan.");
+  const confirmed = window.confirm(
+    "Batalkan rekaman ini? Video yang sedang direkam tidak akan disimpan.",
+  );
   if (!confirmed) return;
   await stopSession({ showPreview: false });
 }
@@ -184,6 +194,7 @@ async function cleanupSession({ keepLoading = false } = {}) {
   window.clearTimeout(autoStopTimeout);
   timerInterval = 0;
   autoStopTimeout = 0;
+  sessionStartedAt = 0;
   renderer.setRecording(false);
   renderer.setCountdown("");
   gesture.reset();
@@ -205,11 +216,41 @@ function startTimer() {
 }
 
 async function runCountdown() {
-  for (const value of CONFIG.countdown) {
-    renderer.setCountdown(value);
-    await sleep(value === "GO!" ? 500 : 850);
+  const steps = [
+    { label: 3, durationMs: 1_000 },
+    { label: 2, durationMs: 1_000 },
+    { label: 1, durationMs: 1_000 },
+    { label: "GO!", durationMs: 300 },
+  ];
+
+  // Absolute deadlines prevent small delays from accumulating into a much
+  // longer countdown. MediaPipe is deliberately idle during this sequence.
+  let deadline = performance.now();
+  for (const step of steps) {
+    renderer.setCountdown(step.label);
+    deadline += step.durationMs;
+    await waitUntil(deadline);
   }
   renderer.setCountdown("");
+  await nextPaint();
+}
+
+async function waitForStableCameraFrames() {
+  const timeoutAt = performance.now() + 4_000;
+  let stableFrames = 0;
+
+  while (stableFrames < 8) {
+    await nextPaint();
+    const ready =
+      video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+      video.videoWidth > 0 &&
+      video.videoHeight > 0;
+
+    stableFrames = ready ? stableFrames + 1 : 0;
+    if (performance.now() > timeoutAt) {
+      throw new Error("Frame kamera belum stabil. Tutup aplikasi kamera lain lalu coba lagi.");
+    }
+  }
 }
 
 async function shareCurrentVideo() {
@@ -246,6 +287,20 @@ function humanizeError(error) {
   return error?.message || "GestureCam gagal dimulai.";
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
+function waitUntil(deadline) {
+  return new Promise((resolve) => {
+    const schedule = () => {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        requestAnimationFrame(() => resolve());
+        return;
+      }
+      window.setTimeout(schedule, Math.min(remaining, 100));
+    };
+    schedule();
+  });
+}
+
+function nextPaint() {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }

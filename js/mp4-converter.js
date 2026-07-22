@@ -6,6 +6,7 @@ const FFMPEG_WORKER_URL = `${FFMPEG_ESM_BASE}/worker.js`;
 const CORE_ESM_BASE = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`;
 const MAX_INPUT_BYTES = 120 * 1024 * 1024;
 const MIN_VALID_DURATION_SECONDS = 0.5;
+const TRACK_DURATION_TOLERANCE_RATIO = 0.82;
 
 export class Mp4Converter {
   async convert(blob, {
@@ -60,6 +61,8 @@ export class Mp4Converter {
       const inputProbe = await probeMedia(ffmpeg, inputName, inputProbeName);
       const hasAudio = inputProbe.streams.some((stream) => stream.codec_type === "audio");
       const probedInputDuration = readDuration(inputProbe);
+      // The wall-clock duration measured by app.js is the source of truth.
+      // Browser containers with broken indexes may report only a few seconds.
       const durationHint = chooseDuration(expectedDurationSeconds, probedInputDuration);
 
       reportStatus("Membuat MP4 standar H.264/AAC dan memperbaiki durasi...");
@@ -124,18 +127,34 @@ export function buildTranscodeCommands(inputName, outputName, {
 } = {}) {
   const duration = normalizeDuration(durationSeconds);
   const common = [
-    "-fflags", "+genpts+discardcorrupt",
+    // Keep original capture timestamps. Re-generating PTS from sparse canvas
+    // frames can compress a 30-second recording into only a few seconds.
+    "-fflags", "+discardcorrupt",
     "-i", inputName,
     "-map", "0:v:0",
   ];
 
   if (hasAudio) common.push("-map", "0:a:0?");
 
-  const filters = [
-    "-vf", `setpts=PTS-STARTPTS,fps=${fps},scale=trunc(iw/2)*2:trunc(ih/2)*2`,
+  const videoFilters = [
+    "setpts=PTS-STARTPTS",
+    `fps=${fps}`,
+    "scale=trunc(iw/2)*2:trunc(ih/2)*2",
   ];
+  if (duration) {
+    // Safety net only: when a phone ends one track early, clone the final video
+    // frame so video/audio/container all end at the same wall-clock duration.
+    videoFilters.push(`tpad=stop_mode=clone:stop_duration=${duration.toFixed(3)}`);
+  }
+
+  const filters = ["-vf", videoFilters.join(",")];
   if (hasAudio) {
-    filters.push("-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS");
+    const audioFilters = [
+      "aresample=async=1000:first_pts=0",
+      "asetpts=PTS-STARTPTS",
+    ];
+    if (duration) audioFilters.push(`apad=pad_dur=${duration.toFixed(3)}`);
+    filters.push("-af", audioFilters.join(","));
   }
 
   const video = [
@@ -159,8 +178,8 @@ export function buildTranscodeCommands(inputName, outputName, {
 
   const durationArgs = duration ? ["-t", duration.toFixed(3)] : [];
   const finish = [
-    ...(hasAudio ? ["-shortest"] : []),
     "-avoid_negative_ts", "make_zero",
+    "-max_muxing_queue_size", "2048",
     "-movflags", "+faststart",
     "-video_track_timescale", "90000",
     "-use_editlist", "0",
@@ -207,7 +226,9 @@ export function validateOutputProbe(probe, expectedDurationSeconds, expectedAudi
   const streams = Array.isArray(probe?.streams) ? probe.streams : [];
   const video = streams.find((stream) => stream.codec_type === "video");
   const audio = streams.find((stream) => stream.codec_type === "audio");
-  const duration = readDuration(probe);
+  const formatDuration = positiveNumber(probe?.format?.duration);
+  const videoDuration = positiveNumber(video?.duration) || formatDuration;
+  const audioDuration = positiveNumber(audio?.duration) || formatDuration;
   const expected = normalizeDuration(expectedDurationSeconds);
 
   if (!video) throw new Error("MP4 tidak memiliki track video.");
@@ -217,15 +238,33 @@ export function validateOutputProbe(probe, expectedDurationSeconds, expectedAudi
   if (expectedAudio && (!audio || String(audio.codec_name || "").toLowerCase() !== "aac")) {
     throw new Error("Track audio AAC tidak berhasil dibuat.");
   }
-  if (!Number.isFinite(duration) || duration < MIN_VALID_DURATION_SECONDS) {
-    throw new Error("Metadata durasi MP4 masih tidak valid.");
+  if (!formatDuration || formatDuration < MIN_VALID_DURATION_SECONDS) {
+    throw new Error("Metadata durasi container MP4 masih tidak valid.");
   }
-  if (expected && duration < Math.max(MIN_VALID_DURATION_SECONDS, expected * 0.65)) {
-    throw new Error("Durasi MP4 jauh lebih pendek dari durasi rekaman.");
+  if (!videoDuration || videoDuration < MIN_VALID_DURATION_SECONDS) {
+    throw new Error("Durasi track video MP4 masih tidak valid.");
+  }
+  if (expectedAudio && (!audioDuration || audioDuration < MIN_VALID_DURATION_SECONDS)) {
+    throw new Error("Durasi track audio MP4 masih tidak valid.");
+  }
+
+  if (expected) {
+    const minimum = Math.max(MIN_VALID_DURATION_SECONDS, expected * TRACK_DURATION_TOLERANCE_RATIO);
+    if (formatDuration < minimum) {
+      throw new Error("Durasi container MP4 jauh lebih pendek dari waktu rekaman.");
+    }
+    if (videoDuration < minimum) {
+      throw new Error("Durasi track video jauh lebih pendek dari waktu rekaman.");
+    }
+    if (expectedAudio && audioDuration < minimum) {
+      throw new Error("Durasi track audio jauh lebih pendek dari waktu rekaman.");
+    }
   }
 
   return {
-    durationSeconds: duration,
+    durationSeconds: formatDuration,
+    videoDurationSeconds: videoDuration,
+    audioDurationSeconds: audio ? audioDuration : null,
     videoCodec: "h264",
     audioCodec: audio ? "aac" : null,
   };
@@ -235,7 +274,7 @@ async function probeMedia(ffmpeg, inputName, outputName) {
   await safeDelete(ffmpeg, outputName);
   const exitCode = await ffmpeg.ffprobe([
     "-v", "error",
-    "-show_entries", "format=duration,format_name:stream=codec_type,codec_name,duration",
+    "-show_entries", "format=duration,format_name:stream=codec_type,codec_name,duration,start_time,avg_frame_rate,r_frame_rate,time_base,nb_frames",
     "-of", "json",
     inputName,
     "-o", outputName,
@@ -253,8 +292,14 @@ async function probeMedia(ffmpeg, inputName, outputName) {
 function chooseDuration(expectedDurationSeconds, probedDurationSeconds) {
   const expected = normalizeDuration(expectedDurationSeconds);
   const probed = normalizeDuration(probedDurationSeconds);
-  if (expected && probed) return Math.max(expected, probed);
+  // performance.now() measures the real recording window. Prefer it over
+  // container metadata, because broken mobile WebM indexes are the bug being fixed.
   return expected || probed || null;
+}
+
+function positiveNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : 0;
 }
 
 function normalizeDuration(value) {

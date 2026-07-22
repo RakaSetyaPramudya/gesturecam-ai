@@ -4,7 +4,7 @@
 
 **Live demo:** [rakasetyapramudya.github.io/gesturecam-ai](https://rakasetyapramudya.github.io/gesturecam-ai/)
 
-GestureCam AI is a browser-based computer vision camera that recognizes hand gestures to trigger real-time effects and sounds. A recording starts automatically when the session begins, background music and gesture sound effects are mixed into the result, and the finished video can be previewed, downloaded, or shared.
+GestureCam AI is a browser-based computer vision camera that recognizes hand gestures to trigger real-time effects and sounds. After the camera and gesture model are ready, a smooth 3–2–1 pre-roll countdown runs. Recording and background music then start together, while gesture sound effects are mixed into the result for preview, download, or sharing.
 
 ## Highlights
 
@@ -13,7 +13,7 @@ GestureCam AI is a browser-based computer vision camera that recognizes hand ges
 - Stabilized gesture recognition to reduce flickering
 - ✌️ Peace gesture activates blur
 - ✊ Fist gesture triggers a sound effect
-- Automatic recording from the countdown; background music starts after the countdown
+- Smooth pre-roll countdown; recording and background music start together after “GO!”
 - Canvas-based renderer, so visual effects are included in the video
 - Web Audio mixer for background music, sound effects, and optional microphone
 - Preview, download, retake, and Web Share support
@@ -66,10 +66,10 @@ npm run check
 Start
 → request camera/microphone permission
 → initialize MediaPipe and audio mixer
-→ start MediaRecorder
-→ record the 3–2–1 countdown in silence
-→ start the background music immediately after “GO!”
-→ detect gestures and apply effects
+→ warm up MediaPipe before the countdown
+→ show a smooth 3–2–1 pre-roll countdown
+→ start MediaRecorder and background music together after “GO!”
+→ run lightweight gesture detection and apply effects
 → Stop & Preview
 → Download or Share
 ```
@@ -138,7 +138,7 @@ Informatics Engineering Student — Universitas Komputer Indonesia
 
 ## Mobile video format
 
-GestureCam tries to record **MP4 (H.264/AAC) first** so the result is easier to upload from a phone to WhatsApp Status or TikTok Story. When native MP4 recording is unavailable, the app falls back to WEBM and shows a compatibility warning in the preview. Renaming a `.webm` file to `.mp4` does not convert its video codec.
+GestureCam records a browser-compatible source stream, then normalizes it to **MP4 H.264/AAC** so Gallery, WhatsApp Status, and TikTok Story can read consistent codec and duration metadata. Renaming a `.webm` file to `.mp4` does not convert its video codec.
 
 
 
@@ -149,3 +149,8 @@ WEBM recordings are converted locally to MP4 H.264/AAC using FFmpeg WebAssembly.
 ### Catatan kompatibilitas MP4
 
 Versi 1.7 selalu menormalisasi rekaman menjadi MP4 H.264/AAC non-fragmented, memulai timestamp dari nol, lalu memvalidasi durasinya dengan FFprobe. Tombol bagikan hanya aktif setelah durasi hasil terbaca valid.
+
+
+## Mobile timing fix
+
+Version 1.8 warms up MediaPipe before the countdown and keeps gesture inference lightweight. The countdown is a pre-roll and is not included in the exported file; the recording, timer, music, and gesture loop begin from the same timestamp after `GO!`. MP4 validation checks container, video-track, and audio-track duration separately.

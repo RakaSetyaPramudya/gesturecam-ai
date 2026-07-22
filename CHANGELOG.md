@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.0 — Mobile timing and complete-video fix
+
+- Moves the 3–2–1 countdown before MediaRecorder, so the exported video begins exactly with the music and trend action.
+- Warms up MediaPipe before countdown to prevent the number 3 from freezing while the WASM model compiles.
+- Runs gesture inference at a lightweight resolution and 10 FPS to keep canvas recording smooth on Android.
+- Uses wall-clock recording duration as the MP4 source of truth.
+- Removes generated PTS and `-shortest`, which could compress a long recording into only a few seconds.
+- Pads and validates both video and audio tracks so Gallery, WhatsApp, and TikTok see consistent duration metadata.
+
 ## 1.6.0
 
 - Mengonversi hasil WEBM menjadi MP4 sungguhan memakai FFmpeg WebAssembly.

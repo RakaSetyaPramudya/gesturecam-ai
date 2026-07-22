@@ -1,9 +1,9 @@
 {
   "name": "gesturecam-ai",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": true,
   "type": "module",
-  "description": "Browser-based hand gesture camera with normalized H.264/AAC MP4 output, validated duration metadata, mixed audio, preview, sharing, and download.",
+  "description": "Browser-based gesture camera with pre-record countdown, warmed-up MediaPipe inference, stable mobile timing, normalized H.264/AAC MP4 output, preview, sharing, and download.",
   "scripts": {
     "test": "node --test",
     "check": "node --check js/app.js && node --check js/audio.js && node --check js/camera.js && node --check js/config.js && node --check js/gesture.js && node --check js/mediapipe.js && node --check js/mp4-converter.js && node --check js/recorder.js && node --check js/renderer.js && node --check js/ui.js"
