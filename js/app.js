@@ -1,12 +1,12 @@
 import { CONFIG } from "./config.js";
 import { CameraManager } from "./camera.js";
 import { AudioManager } from "./audio.js";
-import { MediaPipeManager } from "./mediapipe.js?v=1.8.0";
+import { MediaPipeManager } from "./mediapipe.js?v=1.9.0";
 import { GestureManager } from "./gesture.js";
 import { Renderer, formatTime } from "./renderer.js";
-import { RecorderManager } from "./recorder.js?v=1.8.0";
-import { UIManager } from "./ui.js?v=1.8.0";
-import { Mp4Converter } from "./mp4-converter.js?v=1.8.0";
+import { RecorderManager } from "./recorder.js?v=1.9.0";
+import { UIManager } from "./ui.js?v=1.9.0";
+import { Mp4Converter } from "./mp4-converter.js?v=1.9.0";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("output-canvas");

@@ -6,7 +6,7 @@ const FFMPEG_WORKER_URL = `${FFMPEG_ESM_BASE}/worker.js`;
 const CORE_ESM_BASE = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`;
 const MAX_INPUT_BYTES = 120 * 1024 * 1024;
 const MIN_VALID_DURATION_SECONDS = 0.5;
-const TRACK_DURATION_TOLERANCE_RATIO = 0.82;
+const TRACK_DURATION_TOLERANCE_RATIO = 0.80;
 
 export class Mp4Converter {
   async convert(blob, {
@@ -24,6 +24,11 @@ export class Mp4Converter {
       throw new Error("Browser ini belum mendukung mesin MP4.");
     }
 
+    const durationHint = normalizeDuration(expectedDurationSeconds);
+    if (!durationHint) {
+      throw new Error("Durasi rekaman tidak tersedia. Coba rekam ulang.");
+    }
+
     const reportStatus = (message) => onStatus?.(message);
     const reportProgress = (value) => onProgress?.(clamp(Number(value) || 0, 0, 1));
     const temporaryUrls = [];
@@ -33,8 +38,6 @@ export class Mp4Converter {
     const inputExtension = extensionForBlob(blob);
     const inputName = `gesturecam-input-${stamp}.${inputExtension}`;
     const outputName = `gesturecam-output-${stamp}.mp4`;
-    const inputProbeName = `gesturecam-input-${stamp}.json`;
-    const outputProbeName = `gesturecam-output-${stamp}.json`;
 
     try {
       reportStatus("Menyiapkan mesin MP4...");
@@ -58,18 +61,13 @@ export class Mp4Converter {
       await ffmpeg.load({ classWorkerURL, coreURL, wasmURL });
       await ffmpeg.writeFile(inputName, new Uint8Array(await blob.arrayBuffer()));
 
-      const inputProbe = await probeMedia(ffmpeg, inputName, inputProbeName);
-      const hasAudio = inputProbe.streams.some((stream) => stream.codec_type === "audio");
-      const probedInputDuration = readDuration(inputProbe);
-      // The wall-clock duration measured by app.js is the source of truth.
-      // Browser containers with broken indexes may report only a few seconds.
-      const durationHint = chooseDuration(expectedDurationSeconds, probedInputDuration);
-
-      reportStatus("Membuat MP4 standar H.264/AAC dan memperbaiki durasi...");
+      // Do not run ffprobe on the raw MediaRecorder blob. Some Android browsers
+      // generate playable WebM files without a complete cue/duration index.
+      // FFmpeg can still decode and normalize them, while ffprobe may reject them.
+      reportStatus("Membuat MP4 H.264/AAC dan memperbaiki timeline...");
       reportProgress(0);
 
       const commands = buildTranscodeCommands(inputName, outputName, {
-        hasAudio,
         durationSeconds: durationHint,
       });
 
@@ -84,33 +82,38 @@ export class Mp4Converter {
           break;
         } catch (error) {
           lastError = error;
-          console.warn("Preset H.264 gagal, mencoba preset kompatibel berikutnya.", error);
+          console.warn("Preset MP4 gagal, mencoba preset kompatibel berikutnya.", error);
         }
       }
 
       if (!converted) {
-        throw lastError || new Error("Pembuatan MP4 H.264 gagal pada perangkat ini.");
+        throw lastError || new Error("Pembuatan MP4 H.264/AAC gagal pada perangkat ini.");
       }
-
-      const outputProbe = await probeMedia(ffmpeg, outputName, outputProbeName);
-      const metadata = validateOutputProbe(outputProbe, durationHint, hasAudio);
 
       const data = await ffmpeg.readFile(outputName);
       const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(data);
-      if (!bytes.byteLength) throw new Error("Hasil MP4 kosong.");
+      if (bytes.byteLength < 1024) throw new Error("Hasil MP4 kosong atau tidak lengkap.");
+
+      const mp4Bytes = bytes.slice();
+      const parsedMetadata = parseMp4Metadata(mp4Bytes);
+      const metadata = validateMp4Metadata(parsedMetadata, durationHint, true);
+      const outputBlob = new Blob([mp4Bytes.buffer], { type: "video/mp4" });
+
+      const browserDuration = await readVideoDuration(outputBlob).catch(() => 0);
+      if (browserDuration > 0) {
+        validateDuration(browserDuration, durationHint, "Durasi preview browser");
+        metadata.browserDurationSeconds = browserDuration;
+      }
 
       reportProgress(1);
       reportStatus("MP4 valid. Menyiapkan preview...");
-      return {
-        blob: new Blob([bytes.buffer], { type: "video/mp4" }),
-        metadata,
-      };
+      return { blob: outputBlob, metadata };
     } catch (error) {
       throw new Error(humanizeConversionError(error), { cause: error });
     } finally {
       if (ffmpeg) {
         if (progressHandler) ffmpeg.off?.("progress", progressHandler);
-        for (const path of [inputName, outputName, inputProbeName, outputProbeName]) {
+        for (const path of [inputName, outputName]) {
           await safeDelete(ffmpeg, path);
         }
         ffmpeg.terminate?.();
@@ -121,41 +124,31 @@ export class Mp4Converter {
 }
 
 export function buildTranscodeCommands(inputName, outputName, {
-  hasAudio = true,
   durationSeconds,
   fps = 30,
 } = {}) {
   const duration = normalizeDuration(durationSeconds);
+  if (!duration) throw new Error("Durasi output MP4 tidak valid.");
+
   const common = [
-    // Keep original capture timestamps. Re-generating PTS from sparse canvas
-    // frames can compress a 30-second recording into only a few seconds.
     "-fflags", "+discardcorrupt",
     "-i", inputName,
     "-map", "0:v:0",
+    "-map", "0:a:0?",
   ];
-
-  if (hasAudio) common.push("-map", "0:a:0?");
 
   const videoFilters = [
     "setpts=PTS-STARTPTS",
     `fps=${fps}`,
     "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    `tpad=stop_mode=clone:stop_duration=${duration.toFixed(3)}`,
   ];
-  if (duration) {
-    // Safety net only: when a phone ends one track early, clone the final video
-    // frame so video/audio/container all end at the same wall-clock duration.
-    videoFilters.push(`tpad=stop_mode=clone:stop_duration=${duration.toFixed(3)}`);
-  }
 
-  const filters = ["-vf", videoFilters.join(",")];
-  if (hasAudio) {
-    const audioFilters = [
-      "aresample=async=1000:first_pts=0",
-      "asetpts=PTS-STARTPTS",
-    ];
-    if (duration) audioFilters.push(`apad=pad_dur=${duration.toFixed(3)}`);
-    filters.push("-af", audioFilters.join(","));
-  }
+  const audioFilters = [
+    "aresample=async=1000:first_pts=0",
+    "asetpts=PTS-STARTPTS",
+    `apad=pad_dur=${duration.toFixed(3)}`,
+  ];
 
   const video = [
     "-c:v", "libx264",
@@ -169,137 +162,281 @@ export function buildTranscodeCommands(inputName, outputName, {
     "-sc_threshold", "0",
   ];
 
-  const audio = hasAudio ? [
+  const audio = [
     "-c:a", "aac",
     "-b:a", "128k",
     "-ar", "44100",
     "-ac", "2",
-  ] : ["-an"];
+  ];
 
-  const durationArgs = duration ? ["-t", duration.toFixed(3)] : [];
   const finish = [
+    "-t", duration.toFixed(3),
     "-avoid_negative_ts", "make_zero",
     "-max_muxing_queue_size", "2048",
     "-movflags", "+faststart",
     "-video_track_timescale", "90000",
-    "-use_editlist", "0",
     "-brand", "mp42",
     "-metadata", "encoder=GestureCam AI",
     outputName,
   ];
 
-  return [
-    [
-      ...common,
-      ...filters,
-      ...video,
-      "-profile:v", "baseline",
-      "-level:v", "3.1",
-      ...audio,
-      ...durationArgs,
-      ...finish,
-    ],
-    [
-      ...common,
-      ...filters,
-      ...video,
-      "-profile:v", "main",
-      "-level:v", "3.1",
-      ...audio,
-      ...durationArgs,
-      ...finish,
-    ],
+  const makeCommand = (profile) => [
+    ...common,
+    "-vf", videoFilters.join(","),
+    "-af", audioFilters.join(","),
+    ...video,
+    "-profile:v", profile,
+    "-level:v", "3.1",
+    ...audio,
+    ...finish,
   ];
+
+  return [makeCommand("baseline"), makeCommand("main")];
 }
 
-export function readDuration(probe = {}) {
-  const candidates = [
-    probe?.format?.duration,
-    ...(probe?.streams || []).map((stream) => stream?.duration),
-  ]
-    .map(Number)
-    .filter((value) => Number.isFinite(value) && value > 0);
-  return candidates.length ? Math.max(...candidates) : 0;
-}
+export function parseMp4Metadata(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const topLevel = readBoxes(view, 0, view.byteLength);
+  const ftyp = topLevel.find((box) => box.type === "ftyp");
+  const moov = topLevel.find((box) => box.type === "moov");
+  const mdat = topLevel.find((box) => box.type === "mdat");
 
-export function validateOutputProbe(probe, expectedDurationSeconds, expectedAudio = true) {
-  const streams = Array.isArray(probe?.streams) ? probe.streams : [];
-  const video = streams.find((stream) => stream.codec_type === "video");
-  const audio = streams.find((stream) => stream.codec_type === "audio");
-  const formatDuration = positiveNumber(probe?.format?.duration);
-  const videoDuration = positiveNumber(video?.duration) || formatDuration;
-  const audioDuration = positiveNumber(audio?.duration) || formatDuration;
-  const expected = normalizeDuration(expectedDurationSeconds);
+  if (!ftyp) throw new Error("MP4 tidak memiliki box ftyp.");
+  if (!moov) throw new Error("MP4 tidak memiliki metadata moov.");
+  if (!mdat) throw new Error("MP4 tidak memiliki data video mdat.");
 
-  if (!video) throw new Error("MP4 tidak memiliki track video.");
-  if (String(video.codec_name || "").toLowerCase() !== "h264") {
-    throw new Error("Codec hasil bukan H.264 sehingga belum aman untuk aplikasi sosial.");
-  }
-  if (expectedAudio && (!audio || String(audio.codec_name || "").toLowerCase() !== "aac")) {
-    throw new Error("Track audio AAC tidak berhasil dibuat.");
-  }
-  if (!formatDuration || formatDuration < MIN_VALID_DURATION_SECONDS) {
-    throw new Error("Metadata durasi container MP4 masih tidak valid.");
-  }
-  if (!videoDuration || videoDuration < MIN_VALID_DURATION_SECONDS) {
-    throw new Error("Durasi track video MP4 masih tidak valid.");
-  }
-  if (expectedAudio && (!audioDuration || audioDuration < MIN_VALID_DURATION_SECONDS)) {
-    throw new Error("Durasi track audio MP4 masih tidak valid.");
+  const brands = readBrands(view, ftyp);
+  const moovChildren = readBoxes(view, moov.dataStart, moov.end);
+  const mvhd = moovChildren.find((box) => box.type === "mvhd");
+  const movieDuration = mvhd ? readFullBoxDuration(view, mvhd) : 0;
+  const tracks = [];
+
+  for (const trak of moovChildren.filter((box) => box.type === "trak")) {
+    const track = readTrackMetadata(view, trak);
+    if (track) tracks.push(track);
   }
 
-  if (expected) {
-    const minimum = Math.max(MIN_VALID_DURATION_SECONDS, expected * TRACK_DURATION_TOLERANCE_RATIO);
-    if (formatDuration < minimum) {
-      throw new Error("Durasi container MP4 jauh lebih pendek dari waktu rekaman.");
-    }
-    if (videoDuration < minimum) {
-      throw new Error("Durasi track video jauh lebih pendek dari waktu rekaman.");
-    }
-    if (expectedAudio && audioDuration < minimum) {
-      throw new Error("Durasi track audio jauh lebih pendek dari waktu rekaman.");
-    }
-  }
+  const video = tracks.find((track) => track.type === "video");
+  const audio = tracks.find((track) => track.type === "audio");
 
   return {
-    durationSeconds: formatDuration,
-    videoDurationSeconds: videoDuration,
-    audioDurationSeconds: audio ? audioDuration : null,
-    videoCodec: "h264",
-    audioCodec: audio ? "aac" : null,
+    durationSeconds: movieDuration,
+    videoDurationSeconds: video?.durationSeconds || 0,
+    audioDurationSeconds: audio?.durationSeconds || null,
+    videoCodec: normalizeVideoCodec(video?.sampleEntry),
+    audioCodec: normalizeAudioCodec(audio?.sampleEntry),
+    videoSampleEntry: video?.sampleEntry || null,
+    audioSampleEntry: audio?.sampleEntry || null,
+    majorBrand: brands.majorBrand,
+    compatibleBrands: brands.compatibleBrands,
+    fastStart: moov.start < mdat.start,
+    hasAudio: Boolean(audio),
   };
 }
 
-async function probeMedia(ffmpeg, inputName, outputName) {
-  await safeDelete(ffmpeg, outputName);
-  const exitCode = await ffmpeg.ffprobe([
-    "-v", "error",
-    "-show_entries", "format=duration,format_name:stream=codec_type,codec_name,duration,start_time,avg_frame_rate,r_frame_rate,time_base,nb_frames",
-    "-of", "json",
-    inputName,
-    "-o", outputName,
-  ], 60_000);
-  if (exitCode !== 0) throw new Error("FFprobe gagal membaca metadata video.");
-  const data = await ffmpeg.readFile(outputName);
-  const text = new TextDecoder().decode(data instanceof Uint8Array ? data : new Uint8Array(data));
-  try {
-    return JSON.parse(text || "{}");
-  } catch {
-    throw new Error("Metadata video tidak bisa dibaca.");
+export function validateMp4Metadata(metadata, expectedDurationSeconds, expectedAudio = true) {
+  const expected = normalizeDuration(expectedDurationSeconds);
+  if (!metadata || typeof metadata !== "object") {
+    throw new Error("Metadata MP4 tidak tersedia.");
+  }
+  if (metadata.videoCodec !== "h264") {
+    throw new Error("Codec video hasil bukan H.264.");
+  }
+  if (expectedAudio && metadata.audioCodec !== "aac") {
+    throw new Error("Track audio AAC tidak berhasil dibuat.");
+  }
+  if (!metadata.fastStart) {
+    throw new Error("Metadata MP4 belum ditempatkan di awal file.");
+  }
+
+  validateDuration(metadata.durationSeconds, expected, "Durasi container MP4");
+  validateDuration(metadata.videoDurationSeconds, expected, "Durasi track video");
+  if (expectedAudio) {
+    validateDuration(metadata.audioDurationSeconds, expected, "Durasi track audio");
+  }
+
+  return {
+    ...metadata,
+    durationSeconds: Number(metadata.durationSeconds),
+    videoDurationSeconds: Number(metadata.videoDurationSeconds),
+    audioDurationSeconds: metadata.audioDurationSeconds == null
+      ? null
+      : Number(metadata.audioDurationSeconds),
+  };
+}
+
+function readTrackMetadata(view, trak) {
+  const trakChildren = readBoxes(view, trak.dataStart, trak.end);
+  const mdia = trakChildren.find((box) => box.type === "mdia");
+  if (!mdia) return null;
+
+  const mdiaChildren = readBoxes(view, mdia.dataStart, mdia.end);
+  const mdhd = mdiaChildren.find((box) => box.type === "mdhd");
+  const hdlr = mdiaChildren.find((box) => box.type === "hdlr");
+  const minf = mdiaChildren.find((box) => box.type === "minf");
+  const handlerType = hdlr ? readHandlerType(view, hdlr) : "";
+  const type = handlerType === "vide" ? "video" : handlerType === "soun" ? "audio" : handlerType;
+  const durationSeconds = mdhd ? readFullBoxDuration(view, mdhd) : 0;
+  const sampleEntry = minf ? readSampleEntry(view, minf) : null;
+
+  return { type, durationSeconds, sampleEntry };
+}
+
+function readSampleEntry(view, minf) {
+  const minfChildren = readBoxes(view, minf.dataStart, minf.end);
+  const stbl = minfChildren.find((box) => box.type === "stbl");
+  if (!stbl) return null;
+  const stblChildren = readBoxes(view, stbl.dataStart, stbl.end);
+  const stsd = stblChildren.find((box) => box.type === "stsd");
+  if (!stsd || stsd.dataStart + 16 > stsd.end) return null;
+
+  const entryCount = view.getUint32(stsd.dataStart + 4, false);
+  if (!entryCount) return null;
+  const firstEntryStart = stsd.dataStart + 8;
+  if (firstEntryStart + 8 > stsd.end) return null;
+  return readType(view, firstEntryStart + 4);
+}
+
+function readFullBoxDuration(view, box) {
+  const version = view.getUint8(box.dataStart);
+  let timescale;
+  let duration;
+
+  if (version === 1) {
+    if (box.dataStart + 32 > box.end) return 0;
+    timescale = view.getUint32(box.dataStart + 20, false);
+    duration = readUint64(view, box.dataStart + 24);
+  } else {
+    if (box.dataStart + 20 > box.end) return 0;
+    timescale = view.getUint32(box.dataStart + 12, false);
+    duration = view.getUint32(box.dataStart + 16, false);
+  }
+
+  if (!timescale || !Number.isFinite(duration)) return 0;
+  return duration / timescale;
+}
+
+function readHandlerType(view, box) {
+  if (box.dataStart + 12 > box.end) return "";
+  return readType(view, box.dataStart + 8);
+}
+
+function readBrands(view, ftyp) {
+  if (ftyp.dataStart + 8 > ftyp.end) {
+    return { majorBrand: "", compatibleBrands: [] };
+  }
+  const majorBrand = readType(view, ftyp.dataStart);
+  const compatibleBrands = [];
+  for (let offset = ftyp.dataStart + 8; offset + 4 <= ftyp.end; offset += 4) {
+    compatibleBrands.push(readType(view, offset));
+  }
+  return { majorBrand, compatibleBrands };
+}
+
+function readBoxes(view, start, end) {
+  const boxes = [];
+  let offset = start;
+
+  while (offset + 8 <= end) {
+    const size32 = view.getUint32(offset, false);
+    const type = readType(view, offset + 4);
+    let headerSize = 8;
+    let size = size32;
+
+    if (size32 === 1) {
+      if (offset + 16 > end) break;
+      size = readUint64(view, offset + 8);
+      headerSize = 16;
+    } else if (size32 === 0) {
+      size = end - offset;
+    }
+
+    if (!Number.isFinite(size) || size < headerSize || offset + size > end) break;
+
+    boxes.push({
+      type,
+      start: offset,
+      size,
+      headerSize,
+      dataStart: offset + headerSize,
+      end: offset + size,
+    });
+    offset += size;
+  }
+
+  return boxes;
+}
+
+function readUint64(view, offset) {
+  const high = view.getUint32(offset, false);
+  const low = view.getUint32(offset + 4, false);
+  return high * 2 ** 32 + low;
+}
+
+function readType(view, offset) {
+  return String.fromCharCode(
+    view.getUint8(offset),
+    view.getUint8(offset + 1),
+    view.getUint8(offset + 2),
+    view.getUint8(offset + 3),
+  );
+}
+
+function normalizeVideoCodec(sampleEntry) {
+  return sampleEntry === "avc1" || sampleEntry === "avc3" ? "h264" : sampleEntry || null;
+}
+
+function normalizeAudioCodec(sampleEntry) {
+  return sampleEntry === "mp4a" ? "aac" : sampleEntry || null;
+}
+
+function validateDuration(value, expected, label) {
+  const duration = Number(value);
+  if (!Number.isFinite(duration) || duration < MIN_VALID_DURATION_SECONDS) {
+    throw new Error(`${label} tidak valid.`);
+  }
+  if (expected) {
+    const minimum = Math.max(MIN_VALID_DURATION_SECONDS, expected * TRACK_DURATION_TOLERANCE_RATIO);
+    const maximum = expected * 1.20 + 0.5;
+    if (duration < minimum || duration > maximum) {
+      throw new Error(`${label} tidak sesuai dengan waktu rekaman.`);
+    }
   }
 }
 
-function chooseDuration(expectedDurationSeconds, probedDurationSeconds) {
-  const expected = normalizeDuration(expectedDurationSeconds);
-  const probed = normalizeDuration(probedDurationSeconds);
-  // performance.now() measures the real recording window. Prefer it over
-  // container metadata, because broken mobile WebM indexes are the bug being fixed.
-  return expected || probed || null;
-}
+function readVideoDuration(blob, timeoutMs = 12_000) {
+  if (typeof document === "undefined") return Promise.resolve(0);
 
-function positiveNumber(value) {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? number : 0;
+  return new Promise((resolve, reject) => {
+    const video = document.createElement("video");
+    const url = URL.createObjectURL(blob);
+    video.preload = "metadata";
+    video.muted = true;
+    video.playsInline = true;
+
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(url);
+    };
+    const finish = () => {
+      const duration = Number(video.duration);
+      cleanup();
+      if (Number.isFinite(duration) && duration > 0) resolve(duration);
+      else reject(new Error("Browser membaca durasi MP4 sebagai nol."));
+    };
+    const fail = () => {
+      cleanup();
+      reject(new Error("Browser gagal membuka hasil MP4."));
+    };
+    const timer = window.setTimeout(fail, timeoutMs);
+    video.addEventListener("loadedmetadata", finish, { once: true });
+    video.addEventListener("error", fail, { once: true });
+    video.src = url;
+    video.load();
+  });
 }
 
 function normalizeDuration(value) {

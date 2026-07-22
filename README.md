@@ -148,9 +148,15 @@ WEBM recordings are converted locally to MP4 H.264/AAC using FFmpeg WebAssembly.
 
 ### Catatan kompatibilitas MP4
 
-Versi 1.7 selalu menormalisasi rekaman menjadi MP4 H.264/AAC non-fragmented, memulai timestamp dari nol, lalu memvalidasi durasinya dengan FFprobe. Tombol bagikan hanya aktif setelah durasi hasil terbaca valid.
+Versi 1.9 menormalisasi rekaman menjadi MP4 H.264/AAC non-fragmented, memulai timestamp dari nol, lalu memvalidasi struktur `ftyp`/`moov`, codec, serta durasi container, video, dan audio tanpa bergantung pada FFprobe untuk file mentah Android. Tombol bagikan hanya aktif setelah hasil akhir terbaca valid.
 
 
 ## Mobile timing fix
 
 Version 1.8 warms up MediaPipe before the countdown and keeps gesture inference lightweight. The countdown is a pre-roll and is not included in the exported file; the recording, timer, music, and gesture loop begin from the same timestamp after `GO!`. MP4 validation checks container, video-track, and audio-track duration separately.
+
+
+## Android MP4 compatibility
+
+GestureCam records a browser-friendly WebM source and then converts it to MP4 H.264/AAC. Version 1.9 no longer requires FFprobe to accept the raw Android recording, because some phones create playable WebM files without a complete duration index. The converted MP4 is checked directly from its MP4 boxes and again through the browser preview.
+

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0 - Android MP4 repair reliability
+
+- Removed mandatory FFprobe checks on raw Android MediaRecorder output.
+- Raw WebM is now sent directly to FFmpeg for H.264/AAC normalization.
+- Added an internal MP4 box parser for `ftyp`, `moov`, track codec, and per-track duration validation.
+- Added browser-side duration verification after conversion.
+- Kept the original recording as a fallback only when actual transcoding or MP4 validation fails.
+
 ## 1.8.0 — Mobile timing and complete-video fix
 
 - Moves the 3–2–1 countdown before MediaRecorder, so the exported video begins exactly with the music and trend action.

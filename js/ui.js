@@ -1,4 +1,4 @@
-import { extensionForMimeType } from "./recorder.js?v=1.7.0";
+import { extensionForMimeType } from "./recorder.js?v=1.9.0";
 
 export class UIManager {
   constructor() {
@@ -82,7 +82,7 @@ export class UIManager {
     this.previewShareable = isMp4 && hasValidDuration && !conversionFailed;
 
     if (this.previewShareable) {
-      this.formatNote.textContent = "MP4 H.264/AAC dengan durasi valid. Siap dipilih di WhatsApp Status atau TikTok Story.";
+      this.formatNote.textContent = "MP4 H.264/AAC dengan durasi container, video, dan audio yang konsisten. Siap dicoba di WhatsApp Status atau TikTok Story.";
     } else if (conversionFailed) {
       this.formatNote.textContent = "Perbaikan MP4 gagal. File cadangan mungkin bisa diputar, tetapi belum aman untuk Story.";
     } else {
