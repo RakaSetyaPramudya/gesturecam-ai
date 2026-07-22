@@ -13,6 +13,8 @@ export class UIManager {
     this.supportStatus = document.getElementById("support-status");
     this.preview = document.getElementById("recording-preview");
     this.fileInfo = document.getElementById("file-info");
+    this.formatNote = document.getElementById("format-note");
+    this.downloadButton = document.getElementById("download-btn");
     this.shareButton = document.getElementById("share-btn");
     this.toast = document.getElementById("toast");
     this.previewUrl = null;
@@ -56,9 +58,17 @@ export class UIManager {
     this.preview.src = this.previewUrl;
     this.preview.load();
 
-    const extension = extensionForMimeType(blob.type).toUpperCase();
+    const extension = extensionForMimeType(blob.type);
+    const isMp4 = extension === "mp4";
     const sizeMb = (blob.size / 1024 / 1024).toFixed(1);
-    this.fileInfo.textContent = `${extension} · ${sizeMb} MB`;
+    this.fileInfo.textContent = `${extension.toUpperCase()} · ${sizeMb} MB`;
+    this.downloadButton.textContent = isMp4 ? "Download MP4" : "Download WEBM";
+    this.shareButton.textContent = isMp4 ? "Bagikan MP4 ke aplikasi" : "Bagikan WEBM ke aplikasi";
+
+    this.formatNote.textContent = isMp4
+      ? "Format MP4 lebih cocok untuk dipilih dari galeri WhatsApp Status dan TikTok Story."
+      : "Browser ini memakai fallback WEBM. Beberapa aplikasi story tidak menerima WEBM; coba Chrome terbaru atau konversi hasilnya ke MP4.";
+    this.formatNote.classList.toggle("warning", !isMp4);
 
     const canShare =
       typeof navigator.share === "function" &&
@@ -73,11 +83,25 @@ export class UIManager {
     this.preview.load();
     if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
     this.previewUrl = null;
+    if (this.formatNote) {
+      this.formatNote.textContent = "";
+      this.formatNote.classList.remove("warning");
+    }
   }
 
   download(blob) {
     const extension = extensionForMimeType(blob.type);
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, "0");
+    const timestamp = [
+      now.getFullYear(),
+      pad(now.getMonth() + 1),
+      pad(now.getDate()),
+      "-",
+      pad(now.getHours()),
+      pad(now.getMinutes()),
+      pad(now.getSeconds()),
+    ].join("");
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -92,7 +116,7 @@ export class UIManager {
     const extension = extensionForMimeType(blob.type);
     const file = new File([blob], `gesturecam.${extension}`, { type: blob.type });
     if (!navigator.canShare?.({ files: [file] })) {
-      throw new Error("Browser ini belum mendukung share file video.");
+      throw new Error("Browser ini belum mendukung share file video tersebut.");
     }
     await navigator.share({
       files: [file],
@@ -101,10 +125,10 @@ export class UIManager {
     });
   }
 
-  showToast(message) {
+  showToast(message, durationMs = 3_500) {
     this.toast.textContent = message;
     this.toast.classList.add("show");
     window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => this.toast.classList.remove("show"), 3_000);
+    this.toastTimer = window.setTimeout(() => this.toast.classList.remove("show"), durationMs);
   }
 }

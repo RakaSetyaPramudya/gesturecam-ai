@@ -135,3 +135,8 @@ The included audio files came from the original prototype and are not covered by
 
 **Raka Setya Pramudya**  
 Informatics Engineering Student — Universitas Komputer Indonesia
+
+## Mobile video format
+
+GestureCam tries to record **MP4 (H.264/AAC) first** so the result is easier to upload from a phone to WhatsApp Status or TikTok Story. When native MP4 recording is unavailable, the app falls back to WEBM and shows a compatibility warning in the preview. Renaming a `.webm` file to `.mp4` does not convert its video codec.
+

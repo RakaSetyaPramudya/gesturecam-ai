@@ -1,10 +1,16 @@
 import { CONFIG } from "./config.js";
 
+// Prioritaskan MP4 (H.264 + AAC) agar hasil lebih mudah diterima aplikasi
+// mobile seperti WhatsApp dan TikTok. WEBM tetap dipakai sebagai fallback
+// jika browser/perangkat belum mampu merekam MP4 secara native.
 const MIME_CANDIDATES = [
+  'video/mp4;codecs="avc1.424028,mp4a.40.2"',
+  'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
+  'video/mp4;codecs="avc1,mp4a.40.2"',
+  "video/mp4",
   "video/webm;codecs=vp9,opus",
   "video/webm;codecs=vp8,opus",
   "video/webm",
-  "video/mp4",
 ];
 
 export class RecorderManager {
@@ -35,20 +41,18 @@ export class RecorderManager {
     }
 
     const stream = new MediaStream(tracks);
-    const mimeType = selectMimeType();
-    const options = {
+    const baseOptions = {
       videoBitsPerSecond: CONFIG.recording.videoBitsPerSecond,
       audioBitsPerSecond: CONFIG.recording.audioBitsPerSecond,
-      ...(mimeType ? { mimeType } : {}),
     };
 
     this.chunks = [];
-    this.recorder = new MediaRecorder(stream, options);
+    this.recorder = createCompatibleRecorder(stream, baseOptions);
     this.recorder.addEventListener("dataavailable", (event) => {
       if (event.data?.size > 0) this.chunks.push(event.data);
     });
     this.recorder.start(1000);
-    return this.recorder.mimeType || mimeType || "video/webm";
+    return this.recorder.mimeType || "video/webm";
   }
 
   stop() {
@@ -94,10 +98,27 @@ export class RecorderManager {
   }
 }
 
-function selectMimeType() {
-  return MIME_CANDIDATES.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+function createCompatibleRecorder(stream, baseOptions) {
+  const supportedTypes = MIME_CANDIDATES.filter((type) => {
+    try {
+      return MediaRecorder.isTypeSupported(type);
+    } catch {
+      return false;
+    }
+  });
+
+  for (const mimeType of supportedTypes) {
+    try {
+      return new MediaRecorder(stream, { ...baseOptions, mimeType });
+    } catch (error) {
+      console.warn(`MediaRecorder gagal memakai ${mimeType}, mencoba format berikutnya.`, error);
+    }
+  }
+
+  // Biarkan browser memilih format default sebagai fallback terakhir.
+  return new MediaRecorder(stream, baseOptions);
 }
 
 export function extensionForMimeType(type = "") {
-  return type.includes("mp4") ? "mp4" : "webm";
+  return type.toLowerCase().includes("mp4") ? "mp4" : "webm";
 }

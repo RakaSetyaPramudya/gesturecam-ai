@@ -125,6 +125,12 @@ async function stopSession({ showPreview }) {
       currentBlob = blob;
       ui.setPreview(blob);
       ui.showPreview();
+      if (!blob.type.toLowerCase().includes("mp4")) {
+        ui.showToast(
+          "Perangkat ini merekam WEBM. WhatsApp/TikTok bisa menolaknya; gunakan Chrome terbaru atau konversi ke MP4.",
+          6_000,
+        );
+      }
     } else {
       ui.showLobby();
     }

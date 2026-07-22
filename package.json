@@ -1,9 +1,9 @@
 {
   "name": "gesturecam-ai",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
-  "description": "Browser-based hand gesture camera with real-time effects, mixed audio recording, preview, and video download.",
+  "description": "Browser-based hand gesture camera with MP4-first mobile recording, mixed audio, preview, sharing, and download.",
   "scripts": {
     "test": "node --test",
     "check": "node --check js/app.js && node --check js/audio.js && node --check js/camera.js && node --check js/gesture.js && node --check js/mediapipe.js && node --check js/recorder.js && node --check js/renderer.js && node --check js/ui.js"

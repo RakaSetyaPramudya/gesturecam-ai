@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0 — Mobile sharing compatibility
+
+- Prioritizes native MP4 recording with H.264/AAC candidates.
+- Falls back safely to WEBM when MP4 is unavailable.
+- Shows the actual output format in the preview screen.
+- Adds a compatibility note for WhatsApp Status and TikTok Story.
+- Improves mobile-friendly download filenames and share labels.
+
 ## v1.3
 
 - Fixed the Windows publisher on empty Git repositories.
